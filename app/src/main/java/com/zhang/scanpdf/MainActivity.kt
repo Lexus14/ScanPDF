@@ -98,12 +98,11 @@ private fun ScanPdfScreen() {
     var quality by remember { mutableStateOf(Quality.MEDIUM) }
     var sizePreset by remember { mutableStateOf(SizePreset.KB_500) }
     var targetKbText by remember { mutableStateOf("") }
-    val targetKb: Int
-        get() = if (sizePreset == SizePreset.CUSTOM) {
-            targetKbText.toIntOrNull() ?: 0
-        } else {
-            sizePreset.targetKb
-        }
+    val targetKb: Int = if (sizePreset == SizePreset.CUSTOM) {
+        targetKbText.toIntOrNull() ?: 0
+    } else {
+        sizePreset.targetKb
+    }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<ResultInfo?>(null) }
