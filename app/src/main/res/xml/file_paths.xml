@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Foto hasil kamera disimpan di cacheDir/scans -->
+    <cache-path name="scans" path="scans/" />
+    <!-- PDF hasil di cacheDir sebelum dibagikan -->
+    <cache-path name="pdfs" path="pdfs/" />
+</paths>
