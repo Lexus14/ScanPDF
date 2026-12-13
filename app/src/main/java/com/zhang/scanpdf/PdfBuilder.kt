@@ -14,7 +14,6 @@ import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -41,6 +40,15 @@ enum class SizePreset(val label: String, val targetKb: Int, val description: Str
     KB_200("200 KB", 200, "Kecil buat upload berkas, teks masih terbaca jelas"),
     KB_100("100 KB", 100, "Sangat kecil, teks bisa kurang tajam kalau banyak halaman"),
     CUSTOM("Kustom", -1, "Isi sendiri target KB-nya")
+}
+
+/** Ukuran kertas halaman PDF (point, 72 dpi). 0 = ikuti rasio gambar. */
+enum class PaperSize(val label: String, val widthPt: Float, val heightPt: Float) {
+    A4("A4", 595f, 842f),
+    A5("A5", 420f, 595f),
+    LETTER("Letter", 612f, 792f),
+    LEGAL("Legal", 612f, 1008f),
+    FOLLOW_IMAGE("Ikuti gambar", 0f, 0f)
 }
 
 data class PdfResult(
@@ -72,10 +80,9 @@ data class SavedPdf(
  */
 object PdfBuilder {
 
-    // A4 dalam point PDF (72 dpi)
-    private const val PAGE_W = 595f
-    private const val PAGE_H = 842f
     private const val MARGIN = 24f
+    /** "Ikuti gambar": px gambar dikonversi ke point pada 150 dpi. */
+    private const val FOLLOW_IMAGE_DPI = 150f
 
     // --- Lantai anti-pecah ---
     /** Kualitas JPEG tidak diturunkan di bawah ini pada jalur normal. */
@@ -90,28 +97,33 @@ object PdfBuilder {
     private const val SCALE_STEP = 0.85f
 
     /**
-     * Gabung daftar gambar jadi PDF A4.
+     * Gabung daftar gambar jadi PDF ukuran [paperSize].
      * [targetKb] bila > 0: kualitas diturunkan bertahap sampai di bawah target
      * (atau mentok di kualitas/resolusi minimum).
+     * Halaman diproses satu per satu (streaming ke file sementara) supaya
+     * dokumen banyak halaman tidak menahan semua bitmap di memori.
      */
     fun buildPdf(
         context: Context,
         imageUris: List<Uri>,
         quality: Quality,
         targetKb: Int,
-        outFile: File
+        outFile: File,
+        paperSize: PaperSize = PaperSize.A4
     ): PdfResult {
         require(imageUris.isNotEmpty()) { "Belum ada halaman" }
-        val bitmaps = imageUris.map { loadBitmap(context, it, quality.maxWidthPx) }
+        val tmpDir = File(context.cacheDir, "encode-tmp")
+        val encoded = encodePages(imageUris.size, tmpDir, quality, targetKb) { i ->
+            loadBitmap(context, imageUris[i], quality.maxWidthPx)
+        }
         try {
-            val encoded = encodePages(bitmaps, quality, targetKb)
-            writePdf(encoded.pages, outFile)
+            writePdf(encoded.pages, outFile, paperSize)
             return PdfResult(
                 outFile, outFile.length(), encoded.pages.size,
                 encoded.jpegQuality, encoded.longSidePx, targetKb, encoded.targetReached
             )
         } finally {
-            bitmaps.forEach { it.recycle() }
+            encoded.pages.forEach { it.jpegFile.delete() }
         }
     }
 
@@ -119,13 +131,16 @@ object PdfBuilder {
      * Kompres PDF yang sudah ada: render tiap halaman, buat ulang
      * dengan kualitas pilihan. Halaman jadi gambar (teks tidak bisa
      * diseleksi lagi) — konsekuensi kompres berbasis render.
+     * Render + encode satu halaman per satu (streaming), bitmap halaman
+     * sebelumnya sudah dilepas sebelum halaman berikutnya diproses.
      */
     fun compressPdf(
         context: Context,
         pdfUri: Uri,
         quality: Quality,
         targetKb: Int,
-        outFile: File
+        outFile: File,
+        paperSize: PaperSize = PaperSize.A4
     ): PdfResult {
         val pfd: ParcelFileDescriptor = context.contentResolver
             .openFileDescriptor(pdfUri, "r")
@@ -133,29 +148,30 @@ object PdfBuilder {
         pfd.use { descriptor ->
             PdfRenderer(descriptor).use { renderer ->
                 require(renderer.pageCount > 0) { "PDF kosong" }
-                val bitmaps = ArrayList<Bitmap>(renderer.pageCount)
-                try {
-                    for (i in 0 until renderer.pageCount) {
-                        renderer.openPage(i).use { page ->
-                            // Render selebar maxWidthPx, tinggi proporsional
-                            val scale = quality.maxWidthPx.toFloat() / page.width
-                            val w = quality.maxWidthPx
-                            val h = max(1, (page.height * scale).roundToInt())
-                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            Canvas(bmp).drawColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-                            bitmaps.add(bmp)
-                        }
+                val tmpDir = File(context.cacheDir, "encode-tmp")
+                val encoded = encodePages(
+                    renderer.pageCount, tmpDir, quality, targetKb
+                ) { i ->
+                    renderer.openPage(i).use { page ->
+                        // Render selebar maxWidthPx, tinggi proporsional
+                        val scale = quality.maxWidthPx.toFloat() / page.width
+                        val w = quality.maxWidthPx
+                        val h = max(1, (page.height * scale).roundToInt())
+                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        Canvas(bmp).drawColor(Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                        bmp
                     }
-                    val encoded = encodePages(bitmaps, quality, targetKb)
-                    writePdf(encoded.pages, outFile)
+                }
+                try {
+                    writePdf(encoded.pages, outFile, paperSize)
                     return PdfResult(
                         outFile, outFile.length(), encoded.pages.size,
                         encoded.jpegQuality, encoded.longSidePx, targetKb,
                         encoded.targetReached
                     )
                 } finally {
-                    bitmaps.forEach { it.recycle() }
+                    encoded.pages.forEach { it.jpegFile.delete() }
                 }
             }
         }
@@ -229,7 +245,9 @@ object PdfBuilder {
 
     // ---------- internal ----------
 
-    private class PageImage(val jpeg: ByteArray, val widthPx: Int, val heightPx: Int)
+    private class PageImage(val jpegFile: File, val widthPx: Int, val heightPx: Int) {
+        val jpegSize: Long get() = jpegFile.length()
+    }
 
     private class Encoded(
         val pages: List<PageImage>,
@@ -254,54 +272,77 @@ object PdfBuilder {
      * dipaksa pecah parah.
      */
     private fun encodePages(
-        bitmaps: List<Bitmap>,
+        pageCount: Int,
+        tmpDir: File,
         quality: Quality,
-        targetKb: Int
+        targetKb: Int,
+        loadPage: (Int) -> Bitmap
     ): Encoded {
+        tmpDir.mkdirs()
         var jpegQuality = quality.jpegQuality
         var scale = 1f
-        val tinyTarget = targetKb > 0 && targetKb / bitmaps.size < 45
+        val tinyTarget = targetKb > 0 && targetKb / pageCount < 45
         val jpegFloor = if (tinyTarget) JPEG_ABSOLUTE_FLOOR else JPEG_FLOOR
         val longFloor =
             if (tinyTarget) LONG_SIDE_ABSOLUTE_FLOOR else LONG_SIDE_FLOOR
         while (true) {
-            val pages = bitmaps.map { bmp ->
-                val scaled = if (scale < 1f) {
-                    scaleBitmapBilinear(
-                        bmp,
-                        max(1, (bmp.width * scale).roundToInt()),
-                        max(1, (bmp.height * scale).roundToInt())
-                    )
-                } else bmp
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
-                val w = scaled.width
-                val h = scaled.height
-                if (scaled !== bmp) scaled.recycle()
-                PageImage(out.toByteArray(), w, h)
+            // Satu halaman per satu: muat bitmap -> encode ke file
+            // sementara -> lepas bitmap, baru halaman berikutnya.
+            val pages = ArrayList<PageImage>(pageCount)
+            try {
+                for (i in 0 until pageCount) {
+                    val bmp = loadPage(i)
+                    try {
+                        val scaled = if (scale < 1f) {
+                            scaleBitmapBilinear(
+                                bmp,
+                                max(1, (bmp.width * scale).roundToInt()),
+                                max(1, (bmp.height * scale).roundToInt())
+                            )
+                        } else bmp
+                        val tmp = File.createTempFile("page-", ".jpg", tmpDir)
+                        FileOutputStream(tmp).buffered().use { out ->
+                            scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
+                        }
+                        pages.add(PageImage(tmp, scaled.width, scaled.height))
+                        if (scaled !== bmp) scaled.recycle()
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            } catch (e: Exception) {
+                pages.forEach { it.jpegFile.delete() }
+                throw e
             }
             val longSide = pages.minOf { max(it.widthPx, it.heightPx) }
             if (targetKb <= 0) {
                 return Encoded(pages, jpegQuality, longSide, true)
             }
             // Total JPEG + overhead struktur PDF per halaman (~1 KB)
-            val totalKb = pages.sumOf { it.jpeg.size } / 1024 + pages.size
+            val totalKb = pages.sumOf { it.jpegSize } / 1024 + pages.size
             if (totalKb <= targetKb) {
                 return Encoded(pages, jpegQuality, longSide, true)
             }
             val nextLongSide = (longSide * SCALE_STEP).roundToInt()
-            when {
+            val nextStep: (() -> Unit)? = when {
                 // Fase 1: JPEG dulu, bertahap halus
                 jpegQuality > JPEG_FLOOR ->
-                    jpegQuality = max(JPEG_FLOOR, jpegQuality - 5)
+                    ({ jpegQuality = max(JPEG_FLOOR, jpegQuality - 5) })
                 // Fase 2: resolusi halus, jaga lantai sisi panjang
-                nextLongSide >= longFloor -> scale *= SCALE_STEP
+                nextLongSide >= longFloor -> ({ scale *= SCALE_STEP })
                 // Fase 3 (target sangat kecil saja): JPEG di bawah lantai
                 jpegQuality > jpegFloor ->
-                    jpegQuality = max(jpegFloor, jpegQuality - 5)
+                    ({ jpegQuality = max(jpegFloor, jpegQuality - 5) })
                 // Sudah di lantai semua: terima hasil terbaik
-                else -> return Encoded(pages, jpegQuality, longSide, false)
+                else -> null
             }
+            if (nextStep == null) {
+                return Encoded(pages, jpegQuality, longSide, false)
+            }
+            // Putaran berikutnya encode ulang dari sumber; file
+            // sementara putaran ini dibuang dulu.
+            pages.forEach { it.jpegFile.delete() }
+            nextStep()
         }
     }
 
@@ -329,8 +370,8 @@ object PdfBuilder {
         return result
     }
 
-    /** Tulis PDF 1.4 sederhana: tiap halaman 1 gambar JPEG full-fit A4. */
-    private fun writePdf(pages: List<PageImage>, outFile: File) {
+    /** Tulis PDF 1.4 sederhana: tiap halaman 1 gambar JPEG full-fit kertas. */
+    private fun writePdf(pages: List<PageImage>, outFile: File, paperSize: PaperSize) {
         outFile.parentFile?.mkdirs()
         val offsets = ArrayList<Long>()
         FileOutputStream(outFile).buffered().use { out ->
@@ -355,20 +396,35 @@ object PdfBuilder {
                 val pObj = pageObj(i)
                 val cObj = pObj + 1
                 val iObj = pObj + 2
-                // Fit gambar ke area A4 minus margin, jaga rasio
-                val availW = PAGE_W - MARGIN * 2
-                val availH = PAGE_H - MARGIN * 2
+                // Ukuran halaman: kertas pilihan (di-landscape-kan bila
+                // gambar landscape) atau mengikuti rasio gambar.
+                val landscape = page.widthPx > page.heightPx
+                val pageW: Float
+                val pageH: Float
+                val margin: Float
+                if (paperSize == PaperSize.FOLLOW_IMAGE) {
+                    pageW = page.widthPx * 72f / FOLLOW_IMAGE_DPI
+                    pageH = page.heightPx * 72f / FOLLOW_IMAGE_DPI
+                    margin = 0f
+                } else {
+                    pageW = if (landscape) paperSize.heightPt else paperSize.widthPt
+                    pageH = if (landscape) paperSize.widthPt else paperSize.heightPt
+                    margin = MARGIN
+                }
+                // Fit gambar ke area halaman minus margin, jaga rasio
+                val availW = pageW - margin * 2
+                val availH = pageH - margin * 2
                 val ratio = min(availW / page.widthPx, availH / page.heightPx)
                 val drawW = page.widthPx * ratio
                 val drawH = page.heightPx * ratio
-                val x = (PAGE_W - drawW) / 2
-                val y = (PAGE_H - drawH) / 2
+                val x = (pageW - drawW) / 2
+                val y = (pageH - drawH) / 2
                 val content = "q\n${fmt(drawW)} 0 0 ${fmt(drawH)} ${fmt(x)} ${fmt(y)} cm\n/Im0 Do\nQ\n"
 
                 offsets.add(pos)
                 write(
                     "$pObj 0 obj\n<< /Type /Page /Parent 2 0 R " +
-                        "/MediaBox [0 0 ${fmt(PAGE_W)} ${fmt(PAGE_H)}] " +
+                        "/MediaBox [0 0 ${fmt(pageW)} ${fmt(pageH)}] " +
                         "/Resources << /XObject << /Im0 $iObj 0 R >> >> " +
                         "/Contents $cObj 0 R >>\nendobj\n"
                 )
@@ -381,9 +437,17 @@ object PdfBuilder {
                     "$iObj 0 obj\n<< /Type /XObject /Subtype /Image " +
                         "/Width ${page.widthPx} /Height ${page.heightPx} " +
                         "/ColorSpace /DeviceRGB /BitsPerComponent 8 " +
-                        "/Filter /DCTDecode /Length ${page.jpeg.size} >>\nstream\n"
+                        "/Filter /DCTDecode /Length ${page.jpegSize} >>\nstream\n"
                 )
-                write(page.jpeg)
+                // Stream JPEG dari file sementara, jangan muat ke memori
+                page.jpegFile.inputStream().buffered().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        write(buf.copyOf(n))
+                    }
+                }
                 write("\nendstream\nendobj\n")
             }
 
@@ -399,7 +463,7 @@ object PdfBuilder {
     private fun fmt(v: Float): String = String.format(Locale.US, "%.2f", v)
 
     /** Muat gambar dari Uri, putar sesuai EXIF, downscale ke [maxWidthPx]. */
-    private fun loadBitmap(context: Context, uri: Uri, maxWidthPx: Int): Bitmap {
+    fun loadBitmap(context: Context, uri: Uri, maxWidthPx: Int): Bitmap {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         val boundsStream = resolver.openInputStream(uri)
