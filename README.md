@@ -6,6 +6,34 @@ pancingan: hasil scan dikasih watermark, kompres dibatasi, sisanya bayar.
 ScanPDF semua fiturnya gratis, tanpa akun, tanpa iklan, file tidak pernah
 keluar dari HP.
 
+## Fitur v0.3
+
+- **Auto-edit setelah pilih gambar** — foto dari Kamera, gambar dari
+  Galeri, dan Impor gambar langsung membuka editor halaman (preview,
+  rotasi, filter, kecerahan/kontras) untuk halaman yang baru
+  ditambahkan. Banyak gambar = diedit satu per satu berurutan dengan
+  tombol **Simpan / Lanjut** dan **Lewati**. Hasil Scan ML Kit tidak
+  auto-edit (sudah ada editor bawaannya), tetap bisa Edit manual.
+- **OCR offline gratis tanpa batas** — ML Kit Text Recognition,
+  model Latin **bundled** di APK (`com.google.mlkit:text-recognition`),
+  jalan 100% di perangkat. Tombol **OCR** per halaman dan
+  **OCR / Ambil Teks (semua halaman)**; hasil tampil di dialog,
+  bisa disalin ke clipboard dan dibagikan.
+  - Kenapa bukan API online (OCR.space, Google Cloud Vision, Azure,
+    Mindee)? Semuanya butuh API key + internet, kuota gratisnya
+    terbatas, dan dokumen terkirim ke server pihak ketiga. ML Kit
+    bundled tidak butuh key/internet/kuota dan dokumen tidak keluar
+    HP — sesuai arah ScanPDF 100% offline. Harga yang dibayar:
+    APK ±4 MB lebih besar (model OCR).
+- **PDF bisa dicari (searchable PDF)** — toggle di kartu
+  Kualitas/kompres (default mati). Saat Buat PDF, tiap halaman
+  di-OCR offline lalu lapisan teks tak terlihat (render mode 3,
+  font Helvetica standar) ditaruh tepat di posisi baris aslinya,
+  jadi teks di PDF hasil bisa dicari/diseleksi/disalin. Jalur tanpa
+  toggle tidak berubah sama sekali.
+- Perbaikan label "Halaman N" yang terpotong dua baris di daftar
+  halaman.
+
 ## Fitur v0.2
 
 - **UI sederhana ala scanner** — Beranda "Pindai" dengan tiga kartu besar
@@ -85,8 +113,6 @@ Google Play Services; modelnya diunduh sekali lalu jalan offline.
 
 ## Roadmap
 
-- **v0.3 — OCR + searchable PDF**: teks hasil scan bisa diseleksi/dicari
-  (ML Kit Text Recognition, on-device, gratis), salin teks.
 - **v0.4 — PDF editor**: gabung/pecah PDF, atur ulang & hapus halaman
   PDF lama, tanda tangan.
 - **v0.5 — Document manager lanjutan**: folder, pencarian, urutkan,
@@ -99,6 +125,8 @@ Google Play Services; modelnya diunduh sekali lalu jalan offline.
 - `MainActivity.kt` — UI Beranda/Dokumen/Editor + state daftar halaman,
   integrasi ML Kit Document Scanner.
 - `PageEditor.kt` — rotasi/filter/kecerahan/kontras per halaman.
+- `OcrEngine.kt` — OCR offline ML Kit Text Recognition (model Latin
+  bundled): teks utuh + baris berposisi untuk searchable PDF.
 - `DocHistory.kt` — riwayat dokumen (SharedPreferences JSON).
 - `PdfBuilder.kt` — mesin PDF:
   - `buildPdf(...)`: daftar Uri gambar → PDF sesuai ukuran kertas (PDF ditulis manual,
@@ -119,7 +147,7 @@ Sama seperti CloneX: **build di GitHub Actions** (build lokal berat).
 1. Buat repo GitHub baru (mis. `ScanPDF`), push folder ini.
 2. Workflow `.github/workflows/android.yml` otomatis jalan tiap push
    ke `main` (atau manual lewat tab Actions → Run workflow).
-3. APK debug ada di artifact `ScanPDF-v0.2-debug` pada run tersebut.
+3. APK debug ada di artifact `ScanPDF-v0.3-debug` pada run tersebut.
    Download, rename kalau ekstensi `.apk` hilang, install di HP.
 
 Stack: AGP 8.9.2, Kotlin 2.0.21, Compose BOM 2025.05.01,
