@@ -402,16 +402,39 @@ object PdfBuilder {
     private fun loadBitmap(context: Context, uri: Uri, maxWidthPx: Int): Bitmap {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        } ?: throw IllegalStateException("Gambar tidak bisa dibuka")
+        val boundsStream = resolver.openInputStream(uri)
+            ?: throw IllegalStateException("Gambar tidak bisa dibuka")
+        boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+
+        // BitmapFactory gagal untuk HEIC/HEIF (kamera Xiaomi) -> ImageDecoder
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = android.graphics.ImageDecoder.createSource(resolver, uri)
+                var decoded = android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    if (w > maxWidthPx) {
+                        val h = max(1, (info.size.height.toFloat() * maxWidthPx / w).roundToInt())
+                        decoder.setTargetSize(maxWidthPx, h)
+                    }
+                }
+                if (decoded.config == Bitmap.Config.HARDWARE) {
+                    val copy = decoded.copy(Bitmap.Config.ARGB_8888, false)
+                    decoded.recycle()
+                    decoded = copy
+                }
+                return decoded
+            }
+            throw IllegalStateException("Format gambar tidak didukung")
+        }
 
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= maxWidthPx) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        var bmp = resolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        } ?: throw IllegalStateException("Gambar tidak bisa dibaca")
+        val decodeStream = resolver.openInputStream(uri)
+            ?: throw IllegalStateException("Gambar tidak bisa dibaca")
+        var bmp = decodeStream.use { BitmapFactory.decodeStream(it, null, opts) }
+            ?: throw IllegalStateException("Gambar tidak bisa dibaca")
 
         // Rotasi EXIF (foto kamera biasanya landscape + flag rotasi)
         val rotation = resolver.openInputStream(uri)?.use { input ->
