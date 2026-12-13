@@ -12,8 +12,8 @@ android {
         applicationId = "com.zhang.scanpdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
     }
 
     buildFeatures { compose = true }
@@ -38,5 +38,10 @@ dependencies {
     // ML Kit Document Scanner: deteksi tepi, crop, luruskan perspektif,
     // filter bawaan. Model + UI diunduh Play Services (offline setelahnya).
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
+    // ML Kit Text Recognition: model Latin BUNDLED di APK -> OCR 100%
+    // offline, gratis tanpa batas, tanpa API key/internet. Bukan API
+    // online (OCR.space/Google Vision/dll) yang butuh key + kuota +
+    // mengirim dokumen ke server pihak ketiga.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
