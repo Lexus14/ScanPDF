@@ -6,7 +6,30 @@ pancingan: hasil scan dikasih watermark, kompres dibatasi, sisanya bayar.
 ScanPDF semua fiturnya gratis, tanpa akun, tanpa iklan, file tidak pernah
 keluar dari HP.
 
-## Fitur prototipe v0.1 (sudah ada di kode ini)
+## Fitur v0.2
+
+- **UI sederhana ala scanner** — Beranda "Pindai" dengan tiga kartu besar
+  (Pindai Dokumen, Galeri, Impor File), daftar "Terbaru", navigasi bawah
+  Beranda + Dokumen dengan tombol **+** besar di tengah untuk scan baru.
+  Tanpa "Alat Populer", tanpa paywall/limit, warna bersih biru-putih.
+- **Pindai Dokumen (ML Kit Document Scanner)** — deteksi tepi otomatis,
+  crop, luruskan perspektif, filter bawaan, multi-halaman (maks 50/sesi).
+  Hasil JPEG masuk daftar halaman. Bila Google Play Services belum siap,
+  muncul pesan jelas dan Kamera/Galeri tetap bisa dipakai.
+- **Riwayat dokumen ringan** — PDF hasil tersimpan di Downloads dan
+  tercatat di Terbaru/Dokumen (nama, tanggal, jumlah halaman, ukuran).
+  Ketuk untuk buka, menu untuk bagikan / ganti nama / hapus dari riwayat
+  (file tidak ikut terhapus).
+- **Editor halaman** — ketuk thumbnail/Edit: preview besar, rotasi 90°,
+  filter Asli / Dokumen warna / Grayscale / Hitam-Putih, slider
+  kecerahan + kontras. Hasil edit disimpan sebagai file baru.
+- **Ukuran kertas** — A4, A5, Letter, Legal, atau Ikuti gambar
+  (halaman landscape otomatis mengikuti gambar landscape).
+- **Hemat memori** — halaman di-encode satu per satu ke file sementara
+  (streaming), tidak menahan semua bitmap sekaligus; aman untuk
+  dokumen banyak halaman.
+
+## Fitur v0.1 (tetap ada)
 
 - **Scan/Foto dokumen** — buka kamera sistem, hasil foto langsung jadi halaman.
 - **Pilih gambar dari galeri** — Photo Picker, bisa pilih banyak sekaligus.
@@ -55,31 +78,30 @@ ketajaman teks:
 - Tanpa izin berbahaya: kamera lewat intent sistem, galeri lewat
   Photo Picker, file PDF lewat document picker.
 
-Catatan jujur v0.1: hasil scan masih foto apa adanya (belum deteksi tepi /
-luruskan perspektif), dan kompres PDF lama mengubah halaman jadi gambar
+Catatan jujur: kompres PDF lama mengubah halaman jadi gambar
 (teks tidak bisa diseleksi lagi) — itu konsekuensi kompres berbasis render,
-sama seperti kebanyakan kompresor gratis.
+sama seperti kebanyakan kompresor gratis. ML Kit Document Scanner butuh
+Google Play Services; modelnya diunduh sekali lalu jalan offline.
 
 ## Roadmap
 
-- **v0.2 — ML Kit Document Scanner**: deteksi tepi dokumen otomatis,
-  luruskan perspektif, crop rapi. Ini fitur yang bikin hasil scan
-  kelihatan "scan beneran", bukan foto miring.
-- **v0.3 — Filter dokumen**: hitam-putih (threshold), grayscale,
-  tingkatkan kontras, hapus bayangan. B/W juga bikin ukuran PDF
-  jauh lebih kecil.
-- **v0.4 — OCR**: teks hasil scan bisa diseleksi/dicari
-  (ML Kit Text Recognition, on-device, gratis).
-- **v0.5 — Lainnya**: tanda tangan di PDF, gabung/pecah PDF,
-  atur ulang halaman PDF lama, mode batch, nama file otomatis
-  dari tanggal/OCR baris pertama.
+- **v0.3 — OCR + searchable PDF**: teks hasil scan bisa diseleksi/dicari
+  (ML Kit Text Recognition, on-device, gratis), salin teks.
+- **v0.4 — PDF editor**: gabung/pecah PDF, atur ulang & hapus halaman
+  PDF lama, tanda tangan.
+- **v0.5 — Document manager lanjutan**: folder, pencarian, urutkan,
+  nama file otomatis dari tanggal/OCR baris pertama.
+- **v1.0 — Optimasi performa dan UI final.**
 
 ## Arsitektur
 
 - Kotlin + Jetpack Compose (Material 3), satu Activity.
-- `MainActivity.kt` — UI + state daftar halaman.
+- `MainActivity.kt` — UI Beranda/Dokumen/Editor + state daftar halaman,
+  integrasi ML Kit Document Scanner.
+- `PageEditor.kt` — rotasi/filter/kecerahan/kontras per halaman.
+- `DocHistory.kt` — riwayat dokumen (SharedPreferences JSON).
 - `PdfBuilder.kt` — mesin PDF:
-  - `buildPdf(...)`: daftar Uri gambar → PDF A4 (PDF ditulis manual,
+  - `buildPdf(...)`: daftar Uri gambar → PDF sesuai ukuran kertas (PDF ditulis manual,
     JPEG tertanam DCTDecode), downscale bilinear bertahap + JPEG
     recompress, loop anti-pecah untuk target ukuran preset/kustom.
   - `estimateText(...)`: perkiraan hasil + peringatan target berisiko
@@ -97,7 +119,7 @@ Sama seperti CloneX: **build di GitHub Actions** (build lokal berat).
 1. Buat repo GitHub baru (mis. `ScanPDF`), push folder ini.
 2. Workflow `.github/workflows/android.yml` otomatis jalan tiap push
    ke `main` (atau manual lewat tab Actions → Run workflow).
-3. APK debug ada di artifact `ScanPDF-v0.1-debug` pada run tersebut.
+3. APK debug ada di artifact `ScanPDF-v0.2-debug` pada run tersebut.
    Download, rename kalau ekstensi `.apk` hilang, install di HP.
 
 Stack: AGP 8.9.2, Kotlin 2.0.21, Compose BOM 2025.05.01,
