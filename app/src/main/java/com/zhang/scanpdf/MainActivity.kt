@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +37,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -55,6 +57,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
@@ -75,8 +78,10 @@ import androidx.compose.ui.graphics.ColorMatrixColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -159,6 +164,27 @@ private fun ScanPdfApp() {
     var compressUri by remember { mutableStateOf<Uri?>(null) }
     var history by remember { mutableStateOf(DocHistory.load(context)) }
     var renameTarget by remember { mutableStateOf<DocRecord?>(null) }
+    // Auto-edit: antrean indeks halaman yang baru ditambahkan dari
+    // Galeri/Kamera/Impor gambar, diedit satu per satu berurutan.
+    val autoEditQueue = remember { mutableStateListOf<Int>() }
+    var autoEditTotal by remember { mutableStateOf(0) }
+    var searchablePdf by remember { mutableStateOf(false) }
+    var ocrResultTitle by remember { mutableStateOf<String?>(null) }
+    var ocrResultText by remember { mutableStateOf<String?>(null) }
+
+    fun queueAutoEdit(indices: List<Int>) {
+        if (indices.isEmpty()) return
+        autoEditQueue.addAll(indices)
+        autoEditTotal = autoEditQueue.size
+        previewIndex = autoEditQueue.first()
+    }
+
+    /** Selesai/lewati halaman auto-edit saat ini, lanjut ke berikutnya. */
+    fun advanceAutoEdit() {
+        if (autoEditQueue.isNotEmpty()) autoEditQueue.removeAt(0)
+        previewIndex = autoEditQueue.firstOrNull()
+        if (autoEditQueue.isEmpty()) autoEditTotal = 0
+    }
 
     fun recordResult(saved: SavedPdf, pageCount: Int) {
         history = DocHistory.add(
@@ -211,14 +237,31 @@ private fun ScanPdfApp() {
         status = "Membuat PDF…"
         result = null
         val snapshot = pages.toList()
+        val withOcr = searchablePdf
         scope.launch {
             try {
                 val before = snapshot.sumOf { querySize(context, it) }
+                // Toggle searchable: OCR offline tiap halaman dulu.
+                // Gagal OCR satu halaman tidak menggagalkan PDF-nya.
+                val ocrPages: List<OcrPageResult?>? = if (withOcr) {
+                    snapshot.mapIndexed { i, uri ->
+                        status = "OCR halaman ${i + 1}/${snapshot.size}…"
+                        try {
+                            OcrEngine.recognize(context, uri)
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
+                } else {
+                    null
+                }
+                status = "Membuat PDF…"
                 val name = "ScanPDF-${timestamp()}.pdf"
                 val outFile = File(File(context.cacheDir, "pdfs"), name)
                 val built = withContext(Dispatchers.IO) {
                     PdfBuilder.buildPdf(
-                        context, snapshot, quality, targetKb, outFile, paperSize
+                        context, snapshot, quality, targetKb, outFile,
+                        paperSize, ocrPages
                     )
                 }
                 val saved = withContext(Dispatchers.IO) {
@@ -238,14 +281,51 @@ private fun ScanPdfApp() {
         }
     }
 
+    /** OCR offline halaman terpilih, hasil tampil di dialog teks. */
+    fun runOcr(indices: List<Int>) {
+        if (indices.isEmpty() || busy) return
+        busy = true
+        status = "OCR berjalan (offline)…"
+        val snapshot = indices.map { it to pages[it] }
+        scope.launch {
+            try {
+                val parts = snapshot.map { (index, uri) ->
+                    status = "OCR halaman ${index + 1}…"
+                    val text = OcrEngine.recognize(context, uri).text.trim()
+                    index to text.ifEmpty { "(tidak ada teks terdeteksi)" }
+                }
+                ocrResultTitle = if (parts.size == 1) {
+                    "Teks halaman ${parts[0].first + 1}"
+                } else {
+                    "Teks ${parts.size} halaman"
+                }
+                ocrResultText = if (parts.size == 1) {
+                    parts[0].second
+                } else {
+                    parts.joinToString("\n\n") { (index, text) ->
+                        "— Halaman ${index + 1} —\n$text"
+                    }
+                }
+                status = null
+            } catch (e: Exception) {
+                status = "Gagal OCR: ${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingCameraUri
         if (success && uri != null) {
+            val startIndex = pages.size
             pages.add(uri)
             status = null
             inEditor = true
+            // Langsung buka mode edit untuk foto yang baru diambil
+            queueAutoEdit(listOf(startIndex))
         }
         pendingCameraUri = null
     }
@@ -254,9 +334,12 @@ private fun ScanPdfApp() {
         ActivityResultContracts.PickMultipleVisualMedia()
     ) { uris ->
         if (uris.isNotEmpty()) {
+            val startIndex = pages.size
             pages.addAll(uris)
             status = null
             inEditor = true
+            // Langsung edit satu per satu gambar yang baru dipilih
+            queueAutoEdit((startIndex until pages.size).toList())
         }
     }
 
@@ -271,7 +354,9 @@ private fun ScanPdfApp() {
             if (type == "application/pdf") {
                 compressUri = uri
             } else {
+                val startIndex = pages.size
                 pages.add(uri)
+                queueAutoEdit(listOf(startIndex))
             }
         }
     }
@@ -438,6 +523,10 @@ private fun ScanPdfApp() {
                     onCamera = { launchCamera() },
                     onGallery = { launchGallery() },
                     onPreview = { previewIndex = it },
+                    searchablePdf = searchablePdf,
+                    onSearchablePdfChange = { searchablePdf = it },
+                    onOcrPage = { runOcr(listOf(it)) },
+                    onOcrAll = { runOcr(pages.indices.toList()) },
                     onCreatePdf = { createPdf() },
                     onCompress = { uri -> compressPdf(uri) },
                     onPickPdf = {
@@ -547,13 +636,59 @@ private fun ScanPdfApp() {
 
     val previewIdx = previewIndex
     if (previewIdx != null && previewIdx in pages.indices) {
+        val isAutoEdit = autoEditQueue.firstOrNull() == previewIdx
         PagePreviewEditor(
             index = previewIdx,
             uri = pages[previewIdx],
-            onDismiss = { previewIndex = null },
+            autoEditPosition = if (isAutoEdit && autoEditTotal > 0) {
+                (autoEditTotal - autoEditQueue.size + 1) to autoEditTotal
+            } else {
+                null
+            },
+            onDismiss = {
+                // Di mode auto-edit, tutup/Lewati = lanjut halaman berikut
+                if (isAutoEdit) advanceAutoEdit() else previewIndex = null
+            },
             onSaved = { newUri ->
                 pages[previewIdx] = newUri
-                previewIndex = null
+                if (isAutoEdit) advanceAutoEdit() else previewIndex = null
+            }
+        )
+    }
+
+    val ocrText = ocrResultText
+    if (ocrText != null) {
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { ocrResultText = null },
+            title = { Text(ocrResultTitle ?: "Hasil OCR") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .height(360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    SelectionContainer {
+                        Text(ocrText, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(ocrText))
+                    }
+                ) { Text("Salin teks") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = { shareText(context, ocrText) }
+                    ) { Text("Bagikan") }
+                    TextButton(onClick = { ocrResultText = null }) {
+                        Text("Tutup")
+                    }
+                }
             }
         )
     }
@@ -744,6 +879,10 @@ private fun EditorScreen(
     onCamera: () -> Unit,
     onGallery: () -> Unit,
     onPreview: (Int) -> Unit,
+    searchablePdf: Boolean,
+    onSearchablePdfChange: (Boolean) -> Unit,
+    onOcrPage: (Int) -> Unit,
+    onOcrAll: () -> Unit,
     onCreatePdf: () -> Unit,
     onCompress: (Uri) -> Unit,
     onPickPdf: () -> Unit
@@ -802,9 +941,15 @@ private fun EditorScreen(
                     pages[index] = tmp
                 },
                 onDelete = { pages.removeAt(index) },
-                onPreview = { onPreview(index) }
+                onPreview = { onPreview(index) },
+                onOcr = { onOcrPage(index) }
             )
         }
+        OutlinedButton(
+            onClick = onOcrAll,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("OCR / Ambil Teks (semua halaman)") }
     }
 
     if (compressUri != null) {
@@ -910,6 +1055,25 @@ private fun EditorScreen(
                 PdfBuilder.estimateText(quality, targetKb, pages.size),
                 style = MaterialTheme.typography.bodySmall
             )
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "PDF bisa dicari (OCR)",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "OCR offline saat Buat PDF: teks bisa dicari/" +
+                            "diseleksi di PDF hasil. Proses lebih lama.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = searchablePdf,
+                    onCheckedChange = onSearchablePdfChange,
+                    enabled = !busy
+                )
+            }
         }
     }
 
@@ -1014,7 +1178,8 @@ private fun PageRow(
     onUp: () -> Unit,
     onDown: () -> Unit,
     onDelete: () -> Unit,
-    onPreview: () -> Unit
+    onPreview: () -> Unit,
+    onOcr: () -> Unit
 ) {
     val context = LocalContext.current
     val thumb by produceState<Bitmap?>(initialValue = null, uri) {
@@ -1049,11 +1214,28 @@ private fun PageRow(
                 }
             }
             Spacer(Modifier.width(12.dp))
-            Text("Halaman ${index + 1}", modifier = Modifier.weight(1f))
-            TextButton(onClick = onUp, enabled = !isFirst) { Text("↑") }
-            TextButton(onClick = onDown, enabled = !isLast) { Text("↓") }
-            TextButton(onClick = onPreview) { Text("Edit") }
-            TextButton(onClick = onDelete) { Text("Hapus") }
+            Text(
+                "Halaman ${index + 1}",
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val compact = PaddingValues(horizontal = 4.dp)
+            TextButton(
+                onClick = onUp, enabled = !isFirst, contentPadding = compact
+            ) { Text("↑") }
+            TextButton(
+                onClick = onDown, enabled = !isLast, contentPadding = compact
+            ) { Text("↓") }
+            TextButton(onClick = onPreview, contentPadding = compact) {
+                Text("Edit")
+            }
+            TextButton(onClick = onOcr, contentPadding = compact) {
+                Text("OCR")
+            }
+            TextButton(onClick = onDelete, contentPadding = compact) {
+                Text("Hapus")
+            }
         }
     }
 }
@@ -1063,6 +1245,7 @@ private fun PageRow(
 private fun PagePreviewEditor(
     index: Int,
     uri: Uri,
+    autoEditPosition: Pair<Int, Int>? = null,
     onDismiss: () -> Unit,
     onSaved: (Uri) -> Unit
 ) {
@@ -1099,9 +1282,16 @@ private fun PagePreviewEditor(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "Halaman ${index + 1}",
+                    if (autoEditPosition != null) {
+                        "Edit halaman ${index + 1} " +
+                            "(${autoEditPosition.first}/${autoEditPosition.second})"
+                    } else {
+                        "Halaman ${index + 1}"
+                    },
                     fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Box(
                     modifier = Modifier
@@ -1181,7 +1371,12 @@ private fun PagePreviewEditor(
                     OutlinedButton(
                         onClick = onDismiss,
                         modifier = Modifier.weight(1f)
-                    ) { Text("Batal") }
+                    ) {
+                        Text(
+                            if (autoEditPosition != null) "Lewati" else "Batal",
+                            maxLines = 1
+                        )
+                    }
                     Button(
                         onClick = {
                             saving = true
@@ -1203,7 +1398,18 @@ private fun PagePreviewEditor(
                         },
                         enabled = !saving,
                         modifier = Modifier.weight(1f)
-                    ) { Text(if (saving) "Menyimpan…" else "Simpan") }
+                    ) {
+                        Text(
+                            when {
+                                saving -> "Menyimpan…"
+                                autoEditPosition != null &&
+                                    autoEditPosition.first <
+                                    autoEditPosition.second -> "Simpan / Lanjut"
+                                else -> "Simpan"
+                            },
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -1318,6 +1524,14 @@ private fun sharePdf(context: Context, uri: Uri) {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(intent, "Bagikan PDF"))
+}
+
+private fun shareText(context: Context, text: String) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(Intent.createChooser(intent, "Bagikan teks"))
 }
 
 private fun timestamp(): String =

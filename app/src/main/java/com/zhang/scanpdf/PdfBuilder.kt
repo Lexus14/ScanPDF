@@ -109,7 +109,8 @@ object PdfBuilder {
         quality: Quality,
         targetKb: Int,
         outFile: File,
-        paperSize: PaperSize = PaperSize.A4
+        paperSize: PaperSize = PaperSize.A4,
+        ocrPages: List<OcrPageResult?>? = null
     ): PdfResult {
         require(imageUris.isNotEmpty()) { "Belum ada halaman" }
         val tmpDir = File(context.cacheDir, "encode-tmp")
@@ -117,7 +118,7 @@ object PdfBuilder {
             loadBitmap(context, imageUris[i], quality.maxWidthPx)
         }
         try {
-            writePdf(encoded.pages, outFile, paperSize)
+            writePdf(encoded.pages, outFile, paperSize, ocrPages)
             return PdfResult(
                 outFile, outFile.length(), encoded.pages.size,
                 encoded.jpegQuality, encoded.longSidePx, targetKb, encoded.targetReached
@@ -370,8 +371,20 @@ object PdfBuilder {
         return result
     }
 
-    /** Tulis PDF 1.4 sederhana: tiap halaman 1 gambar JPEG full-fit kertas. */
-    private fun writePdf(pages: List<PageImage>, outFile: File, paperSize: PaperSize) {
+    /**
+     * Tulis PDF 1.4 sederhana: tiap halaman 1 gambar JPEG full-fit kertas.
+     * Bila [ocrPages] diberikan (toggle "PDF bisa dicari"), tiap halaman
+     * yang punya hasil OCR ditambah lapisan teks tak terlihat (render
+     * mode 3, font Helvetica standar) tepat di posisi baris aslinya,
+     * sehingga teks bisa dicari/diseleksi di pembaca PDF. Tanpa OCR,
+     * struktur file persis seperti sebelumnya.
+     */
+    private fun writePdf(
+        pages: List<PageImage>,
+        outFile: File,
+        paperSize: PaperSize,
+        ocrPages: List<OcrPageResult?>? = null
+    ) {
         outFile.parentFile?.mkdirs()
         val offsets = ArrayList<Long>()
         FileOutputStream(outFile).buffered().use { out ->
@@ -385,7 +398,11 @@ object PdfBuilder {
             write("%PDF-1.4\n")
             // Object 1: Catalog, 2: Pages. Halaman mulai object 3,
             // tiap halaman 3 object: Page, Content, Image.
+            // Font OCR (bila ada) jadi object terakhir setelah halaman.
             val pageObj = { i: Int -> 3 + i * 3 }
+            val hasOcr = ocrPages?.any { it != null && it.lines.isNotEmpty() }
+                ?: false
+            val fontObj = 3 + pages.size * 3
             offsets.add(pos)
             write("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
             offsets.add(pos)
@@ -419,18 +436,31 @@ object PdfBuilder {
                 val drawH = page.heightPx * ratio
                 val x = (pageW - drawW) / 2
                 val y = (pageH - drawH) / 2
-                val content = "q\n${fmt(drawW)} 0 0 ${fmt(drawH)} ${fmt(x)} ${fmt(y)} cm\n/Im0 Do\nQ\n"
+                val ocr = ocrPages?.getOrNull(i)
+                val content = buildString {
+                    append("q\n${fmt(drawW)} 0 0 ${fmt(drawH)} ${fmt(x)} ${fmt(y)} cm\n/Im0 Do\nQ\n")
+                    if (ocr != null && ocr.lines.isNotEmpty()) {
+                        append(ocrTextLayer(ocr, x, y, drawW, drawH))
+                    }
+                }
+                val contentBytes = content.toByteArray(Charsets.ISO_8859_1)
+                val fontResource = if (ocr != null && ocr.lines.isNotEmpty()) {
+                    " /Font << /F0 $fontObj 0 R >>"
+                } else {
+                    ""
+                }
 
                 offsets.add(pos)
                 write(
                     "$pObj 0 obj\n<< /Type /Page /Parent 2 0 R " +
                         "/MediaBox [0 0 ${fmt(pageW)} ${fmt(pageH)}] " +
-                        "/Resources << /XObject << /Im0 $iObj 0 R >> >> " +
+                        "/Resources << /XObject << /Im0 $iObj 0 R >>" +
+                        "$fontResource >> " +
                         "/Contents $cObj 0 R >>\nendobj\n"
                 )
                 offsets.add(pos)
-                write("$cObj 0 obj\n<< /Length ${content.length} >>\nstream\n")
-                write(content)
+                write("$cObj 0 obj\n<< /Length ${contentBytes.size} >>\nstream\n")
+                write(contentBytes)
                 write("endstream\nendobj\n")
                 offsets.add(pos)
                 write(
@@ -451,6 +481,15 @@ object PdfBuilder {
                 write("\nendstream\nendobj\n")
             }
 
+            if (hasOcr) {
+                offsets.add(pos)
+                write(
+                    "$fontObj 0 obj\n<< /Type /Font /Subtype /Type1 " +
+                        "/BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\n" +
+                        "endobj\n"
+                )
+            }
+
             val xrefPos = pos
             val count = offsets.size + 1
             write("xref\n0 $count\n")
@@ -458,6 +497,70 @@ object PdfBuilder {
             offsets.forEach { write(String.format(Locale.US, "%010d 00000 n \n", it)) }
             write("trailer\n<< /Size $count /Root 1 0 R >>\nstartxref\n$xrefPos\n%%EOF\n")
         }
+    }
+
+    /**
+     * Lapisan teks OCR tak terlihat untuk satu halaman. Posisi baris
+     * (px gambar OCR) dipetakan ke persegi gambar yang digambar di PDF
+     * ([drawX],[drawY] sudut kiri-bawah, [drawW]x[drawH] point).
+     * Render mode 3 = tidak digambar, tapi bisa dicari/diseleksi.
+     * Skala horizontal (Tz) disesuaikan supaya lebar teks kira-kira
+     * selebar kotak baris aslinya.
+     */
+    private fun ocrTextLayer(
+        ocr: OcrPageResult,
+        drawX: Float,
+        drawY: Float,
+        drawW: Float,
+        drawH: Float
+    ): String {
+        if (ocr.imageWidth <= 0 || ocr.imageHeight <= 0) return ""
+        val sb = StringBuilder()
+        sb.append("BT\n3 Tr\n")
+        for (line in ocr.lines) {
+            val text = pdfEscapeText(line.text)
+            if (text.isBlank()) continue
+            val lineW = (line.right - line.left).coerceAtLeast(1)
+            val lineH = (line.bottom - line.top).coerceAtLeast(1)
+            val textX = drawX + line.left.toFloat() / ocr.imageWidth * drawW
+            // Baseline kira-kira di dasar kotak baris (PDF y dari bawah)
+            val baselineY = drawY + drawH -
+                line.bottom.toFloat() / ocr.imageHeight * drawH
+            val fontSize = (lineH.toFloat() / ocr.imageHeight * drawH)
+                .coerceIn(4f, 72f)
+            val targetW = lineW.toFloat() / ocr.imageWidth * drawW
+            // Lebar rata-rata glyph Helvetica ±0,5 em
+            val approxW = 0.5f * fontSize * text.length
+            val horizScale = if (approxW > 0f) {
+                (100f * targetW / approxW).coerceIn(30f, 300f)
+            } else {
+                100f
+            }
+            sb.append("1 0 0 1 ${fmt(textX)} ${fmt(baselineY)} Tm\n")
+            sb.append("/F0 ${fmt(fontSize)} Tf ${fmt(horizScale)} Tz\n")
+            sb.append("($text) Tj\n")
+        }
+        sb.append("ET\n")
+        return sb.toString()
+    }
+
+    /**
+     * Siapkan teks untuk string PDF WinAnsi: buang diakritik, ganti
+     * karakter di luar Latin-1 dengan spasi, escape ( ) dan backslash.
+     */
+    private fun pdfEscapeText(raw: String): String {
+        val normalized = java.text.Normalizer.normalize(
+            raw, java.text.Normalizer.Form.NFD
+        ).replace(Regex("\\p{Mn}+"), "")
+        val sb = StringBuilder(normalized.length)
+        for (ch in normalized) {
+            when {
+                ch == '(' || ch == ')' || ch == '\\' -> sb.append('\\').append(ch)
+                ch.code in 32..126 || ch.code in 160..255 -> sb.append(ch)
+                else -> sb.append(' ')
+            }
+        }
+        return sb.toString().trim()
     }
 
     private fun fmt(v: Float): String = String.format(Locale.US, "%.2f", v)
