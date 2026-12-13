@@ -4,4 +4,6 @@
     <cache-path name="scans" path="scans/" />
     <!-- PDF hasil di cacheDir sebelum dibagikan -->
     <cache-path name="pdfs" path="pdfs/" />
+    <!-- Hasil edit halaman (rotasi/filter) -->
+    <cache-path name="edits" path="edits/" />
 </paths>
